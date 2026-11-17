@@ -1,3 +1,5 @@
+import { Vector2 } from './types';
+
 export function startPreciseInterval(callback: Function, intervalMs: number) {
   let expected = performance.now() + intervalMs;
 
@@ -10,4 +12,8 @@ export function startPreciseInterval(callback: Function, intervalMs: number) {
   }
 
   setTimeout(step, intervalMs);
+}
+
+export function vectorDistance(a: Vector2, b: Vector2) {
+  return Math.sqrt(Math.pow(b.x - a.x, 2) + Math.pow(b.y - a.y, 2));
 }

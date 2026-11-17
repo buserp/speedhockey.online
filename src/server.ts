@@ -1,10 +1,12 @@
-import { Bodies, Body, Composite, Engine } from 'matter-js';
+import { Bodies, Body, Composite, Detector, Engine, Query } from 'matter-js';
 import { Server, Socket } from 'socket.io';
 import { ARENA_HEIGHT, ARENA_WIDTH, MAX_PLAYER_MOVE_DISTANCE, PADDLE_RADIUS, PUCK_RADIUS, TICKRATE_MS, clamp, } from './constants';
 import { startPreciseInterval } from './shared';
-import { ClientToServerEvents, InterServerEvents, ServerState, ServerToClientEvents, SocketData, Team, Vector2 } from './types';
+import { ClientToServerEvents, InterServerEvents, ServerState, ServerToClientEvents, SocketData, SoundEffects, Team, Vector2, } from './types';
+import msgpackParser from 'socket.io-msgpack-parser';
 
 const engine = Engine.create({ gravity: { y: 0 } });
+const sounds = new Set<SoundEffects>();
 const wall_thickness = 50;
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>({
@@ -12,6 +14,7 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEve
     origin: process.env.CORS_ORIGIN,
     methods: ['GET', 'POST'],
   },
+  parser: msgpackParser,
 });
 
 let puck = Bodies.circle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, PUCK_RADIUS, {
@@ -28,8 +31,9 @@ const ground = Bodies.rectangle(ARENA_WIDTH / 2, ARENA_HEIGHT + wall_thickness /
   isStatic: true,
 });
 const ceiling = Bodies.rectangle(ARENA_WIDTH / 2, -wall_thickness / 2, ARENA_WIDTH, wall_thickness, { isStatic: true });
+const walls = [ground, ceiling];
 
-Composite.add(engine.world, [puck, ground, ceiling]);
+Composite.add(engine.world, [puck, ...walls]);
 
 let playerBodies: { [id: string]: Body } = {};
 
@@ -85,16 +89,15 @@ io.on('connect', (socket: Socket<ClientToServerEvents, ServerToClientEvents, Int
     if (distance > MAX_PLAYER_MOVE_DISTANCE) {
       const directionX = deltaX / distance;
       const directionY = deltaY / distance;
-      const newX = playerBody.position.x + directionX * MAX_PLAYER_MOVE_DISTANCE;
-      const newY = playerBody.position.y + directionY * MAX_PLAYER_MOVE_DISTANCE;
+      const newX = directionX * MAX_PLAYER_MOVE_DISTANCE;
+      const newY = directionY * MAX_PLAYER_MOVE_DISTANCE;
 
       delta = {
-        x: newX - playerBody.position.x,
-        y: newY - playerBody.position.y,
+        x: newX,
+        y: newY,
       };
     }
-    // @ts-ignore (needed because type definitions for MatterJS are not correct)
-    Body.setVelocity(playerBody, delta, true);
+    Body.setVelocity(playerBody, delta);
   });
 
   socket.on('disconnect', (_) => {
@@ -115,14 +118,43 @@ function resetPuck() {
 }
 
 function tick() {
+  sounds.clear();
+  // TODO: refactor this nonsense
+  const oldPuckCollisions = Query.collides(puck, Object.values(playerBodies));
+  const oldPuckWallCollisions = Query.collides(puck, walls);
+  const oldPlayerCollisions = Detector.collisions(Detector.create({ bodies: Object.values(playerBodies) }));
+  const oldPlayerCeilingCollisions = Query.collides(ceiling, Object.values(playerBodies));
+  const oldPlayerGroundCollisions = Query.collides(ground, Object.values(playerBodies));
   Engine.update(engine, TICKRATE_MS);
+  const newPuckCollisions = Query.collides(puck, Object.values(playerBodies));
+  const newPuckWallCollisions = Query.collides(puck, walls);
+  const newPlayerCollisions = Detector.collisions(Detector.create({ bodies: Object.values(playerBodies) }));
+  const newPlayerCeilingCollisions = Query.collides(ceiling, Object.values(playerBodies));
+  const newPlayerGroundCollisions = Query.collides(ground, Object.values(playerBodies));
+  if (newPuckCollisions.length > oldPuckCollisions.length) {
+    sounds.add(SoundEffects.PlayerHitsPuck);
+  }
+  if (newPuckWallCollisions.length > oldPuckWallCollisions.length) {
+    sounds.add(SoundEffects.PuckHitsWall);
+  }
+  if (newPlayerCollisions.length > oldPlayerCollisions.length) {
+    sounds.add(SoundEffects.PlayerHitsPlayer);
+  }
+  if (
+    newPlayerCeilingCollisions.length > oldPlayerCeilingCollisions.length ||
+    newPlayerGroundCollisions.length > oldPlayerGroundCollisions.length
+  ) {
+    sounds.add(SoundEffects.PlayerHitsWall);
+  }
   if (puck.position.x < 0) {
     resetPuck();
     state.bluScore += 1;
+    sounds.add(SoundEffects.ScoreGoal);
   }
   if (puck.position.x > ARENA_WIDTH) {
     resetPuck();
     state.redScore += 1;
+    sounds.add(SoundEffects.ScoreGoal);
   }
   puck.position.y = clamp(puck.position.y, 0, ARENA_HEIGHT);
   state.puckPos = puck.position;
@@ -130,10 +162,14 @@ function tick() {
     const playerBody = playerBodies[id];
     state.players[id].position = playerBody.position;
   }
-  io.volatile.emit('updateGameState', state);
+  io.volatile.emit('updateGameState', state, [...sounds.keys()]);
 }
 
-startPreciseInterval(tick, TICKRATE_MS);
+setInterval(tick, TICKRATE_MS);
 
+process.on('SIGINT', () => {
+  console.log('\nStopping...');
+  process.exit(0);
+});
 console.log('running on port 3000...');
 io.listen(3000);

@@ -1,6 +1,5 @@
 export interface ServerToClientEvents {
-  updateGameState: (state: ServerState) => void;
-  playSound: (sound: SoundEffects) => void;
+  updateGameState: (state: ServerState, sounds: Array<SoundEffects>) => void;
 }
 
 export interface ClientToServerEvents {
