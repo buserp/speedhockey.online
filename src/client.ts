@@ -95,19 +95,9 @@ function main() {
 }
 
 // Sounds are played with WebAudio for low latency
+// The AudioContext is initialized from a user-event handler (when player joins a team)
 const audioCtx = new AudioContext({ latencyHint: 'interactive' });
 const soundBuffers = new Map<SoundEffects, AudioBuffer>();
-
-// Browsers create the AudioContext suspended until the user interacts with the
-// page (autoplay policy), so resume it on the first gesture.
-function unlockAudio() {
-  if (audioCtx.state !== 'running') {
-    audioCtx.resume().catch(() => {});
-  }
-}
-for (const event of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) {
-  document.addEventListener(event, unlockAudio);
-}
 
 function loadSounds() {
   const sounds = Object.values(SoundEffects).filter((v): v is SoundEffects => typeof v === 'number');
@@ -224,6 +214,7 @@ function canvasClickHandler(event: PointerEvent) {
   if (self === undefined || self.team !== Team.SPECTATOR) {
     return;
   }
+  audioCtx.resume().catch(() => {});
   const { x } = canvasCoordinates(event);
   if (x < ARENA_WIDTH / 2) {
     sio.emit('joinTeam', Team.RED, pointerPosition);
