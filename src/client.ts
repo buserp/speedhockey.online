@@ -98,6 +98,17 @@ function main() {
 const audioCtx = new AudioContext({ latencyHint: 'interactive' });
 const soundBuffers = new Map<SoundEffects, AudioBuffer>();
 
+// Browsers create the AudioContext suspended until the user interacts with the
+// page (autoplay policy), so resume it on the first gesture.
+function unlockAudio() {
+  audioCtx.resume().then(() => {
+    document.removeEventListener('pointerdown', unlockAudio);
+    document.removeEventListener('keydown', unlockAudio);
+  });
+}
+document.addEventListener('pointerdown', unlockAudio);
+document.addEventListener('keydown', unlockAudio);
+
 function loadSounds() {
   const sounds = Object.values(SoundEffects).filter((v): v is SoundEffects => typeof v === 'number');
   for (const sound of sounds) {
