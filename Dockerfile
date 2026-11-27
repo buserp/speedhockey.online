@@ -1,4 +1,4 @@
-FROM node:24-slim
+FROM node:24-trixie-slim
 RUN corepack enable
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
