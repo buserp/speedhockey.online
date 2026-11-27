@@ -1,9 +1,34 @@
-import { Bodies, Body, Composite, Detector, Engine, Query } from 'matter-js';
+import Matter from 'matter-js';
 import { Server, Socket } from 'socket.io';
-import { ARENA_HEIGHT, ARENA_WIDTH, MAX_PLAYER_MOVE_DISTANCE, PADDLE_RADIUS, PUCK_RADIUS, TICKRATE_MS, clamp, } from './constants';
-import { startPreciseInterval } from './shared';
-import { ClientToServerEvents, InterServerEvents, ServerState, ServerToClientEvents, SocketData, SoundEffects, Team, Vector2, } from './types';
+import { ARENA_HEIGHT, ARENA_WIDTH, MAX_PLAYER_MOVE_DISTANCE, PADDLE_RADIUS, PUCK_RADIUS, TICKRATE_MS, clamp, } from './constants.js';
+import { startPreciseInterval } from './shared.js';
+import { ClientToServerEvents, InterServerEvents, ServerState, ServerToClientEvents, SocketData, SoundEffects, Team, Vector2, } from './types.js';
 import msgpackParser from 'socket.io-msgpack-parser';
+import { readFileSync, watchFile } from 'node:fs';
+import { createServer, type Server as HttpsServer } from 'node:https';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { randomBytes } from 'node:crypto';
+import { Http3Server } from '@fails-components/webtransport';
+
+const { Bodies, Body, Composite, Detector, Engine, Query } = Matter;
+type Body = Matter.Body;
+
+type Tls = { cert: string; key: string };
+
+const port = Number(process.env.PORT ?? 3000);
+
+const tlsPaths = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : undefined;
+function readTls(paths: Tls): Tls {
+  return { cert: readFileSync(paths.cert, 'utf8'), key: readFileSync(paths.key, 'utf8') };
+}
+let tls: Tls | undefined;
+if (tlsPaths) {
+  try {
+    tls = readTls(tlsPaths);
+  } catch (err) {
+    console.error('Could not read TLS cert/key, WebTransport disabled:', err);
+  }
+}
 
 const engine = Engine.create({ gravity: { y: 0 } });
 const sounds = new Set<SoundEffects>();
@@ -15,6 +40,7 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEve
     methods: ['GET', 'POST'],
   },
   parser: msgpackParser,
+  transports: tls ? ['polling', 'websocket', 'webtransport'] : ['polling', 'websocket'],
 });
 
 let puck = Bodies.circle(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, PUCK_RADIUS, {
@@ -171,5 +197,91 @@ process.on('SIGINT', () => {
   console.log('\nStopping...');
   process.exit(0);
 });
-console.log('running on port 3000...');
-io.listen(3000);
+// engine.io closes every WebTransport session if any middleware is registered,
+// and the `cors` option registers one (HTTP polling still needs it, since the
+// page and the socket server are on different origins). CORS doesn't apply to
+// WebTransport, so hide the middlewares during engine.io's check, which runs
+// synchronously at the start of onWebTransportSession.
+// See https://github.com/fails-components/webtransport/issues/448
+function acceptWebTransportSession(session: Parameters<typeof io.engine.onWebTransportSession>[0]) {
+  const engine = io.engine as unknown as { middlewares: unknown[] };
+  const middlewares = engine.middlewares;
+  engine.middlewares = [];
+  try {
+    io.engine.onWebTransportSession(session);
+  } finally {
+    engine.middlewares = middlewares;
+  }
+}
+
+function startWebTransport({ cert, key }: Tls): Http3Server {
+  // HTTP/3 runs over UDP, so it can share the port number with the TCP server.
+  const h3Server = new Http3Server({
+    port,
+    host: '0.0.0.0',
+    secret: randomBytes(32).toString('hex'),
+    cert,
+    privKey: key,
+  });
+  // The native server only matches a session's :path exactly, query string
+  // included, but socket.io connects to /socket.io/?EIO=4&transport=webtransport.
+  // Match on the path prefix ourselves and route to the /socket.io/ stream.
+  h3Server.setRequestCallback(async ({ header }: { header: Record<string, string> }) => {
+    const path = header[':path'] ?? '';
+    return path.startsWith('/socket.io/') ? { status: 200, path: '/socket.io/' } : { status: 404, path };
+  });
+  h3Server.startServer();
+  acceptSessions(h3Server).catch((err) => console.error('WebTransport server failed:', err));
+  return h3Server;
+}
+
+async function acceptSessions(h3Server: Http3Server) {
+  const reader = h3Server.sessionStream('/socket.io/').getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    acceptWebTransportSession(value);
+  }
+}
+
+// Reload certs when they change on disk (e.g. Caddy renewing them). The HTTP/3
+// server can't swap certs while running, so it's restarted; open WebTransport
+// sessions drop and the clients reconnect.
+function watchCerts(paths: Tls, httpsServer: HttpsServer | undefined, h3Server: Http3Server) {
+  let reloading = false;
+  watchFile(paths.cert, { interval: 60_000 }, async (curr, prev) => {
+    if (curr.mtimeMs === prev.mtimeMs || reloading) return;
+    reloading = true;
+    try {
+      // Give the renewer time to finish writing both the cert and the key.
+      await sleep(5_000);
+      const next = readTls(paths);
+      httpsServer?.setSecureContext(next);
+      h3Server.stopServer();
+      await h3Server.closed;
+      h3Server = startWebTransport(next);
+      console.log('TLS certificate reloaded');
+    } catch (err) {
+      console.error('Failed to reload TLS certificate:', err);
+    } finally {
+      reloading = false;
+    }
+  });
+}
+
+let httpsServer: HttpsServer | undefined;
+if (tls) {
+  httpsServer = createServer(tls);
+  io.attach(httpsServer);
+  httpsServer.listen(port);
+} else {
+  io.listen(port);
+}
+if (tls && tlsPaths) {
+  watchCerts(tlsPaths, httpsServer, startWebTransport(tls));
+}
+console.log(
+  `running on port ${port} (${httpsServer ? 'https' : 'http'})` +
+    (tls ? `, webtransport on udp ${port}` : '') +
+    '...',
+);

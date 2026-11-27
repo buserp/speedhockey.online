@@ -1,4 +1,4 @@
-import { Vector2 } from './types';
+import { Vector2 } from './types.js';
 
 export function startPreciseInterval(callback: Function, intervalMs: number) {
   let expected = performance.now() + intervalMs;

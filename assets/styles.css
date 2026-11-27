@@ -1,3 +1,77 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh; /* Uses dynamic viewport height to account for mobile browser bars */
+  overflow: hidden;
+  overscroll-behavior: none; /* Prevents pull-to-refresh and rubber-band bounce */
+  touch-action: none; /* Disables browser pan and zoom touch gestures */
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+
 canvas {
   outline: 10px solid black;
+  /* Largest 16:9 box that fits the viewport, leaving room for the outline. */
+  width: min(100vw - 20px, (100dvh - 20px) * 16 / 9);
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+#transport {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  padding: 2px 6px;
+  font: 12px monospace;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+/* Shown only on touch devices held in portrait, where the 16:9 arena would be tiny. */
+#rotate-prompt {
+  display: none;
+}
+
+@media (orientation: portrait) and (pointer: coarse) {
+  #rotate-prompt {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 16px;
+    background: #111;
+    color: #fff;
+    font: 20px sans-serif;
+    text-align: center;
+  }
+
+  #rotate-prompt img {
+    width: min(40vw, 160px);
+    height: auto;
+    aspect-ratio: 1;
+    animation: rotate-hint 2s ease-in-out infinite;
+  }
+}
+
+@keyframes rotate-hint {
+  0%, 30% { transform: rotate(0deg); }
+  60%, 100% { transform: rotate(-90deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #rotate-prompt img {
+    animation: none;
+  }
 }

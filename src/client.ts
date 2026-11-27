@@ -1,16 +1,60 @@
-import assertNever from 'assert-never';
+import { assertNever } from 'assert-never';
 import { Socket, io } from 'socket.io-client';
-import { ARENA_HEIGHT, ARENA_WIDTH, PADDLE_RADIUS, PUCK_RADIUS, TICKRATE_MS } from './constants';
-import { startPreciseInterval } from './shared';
-import { ClientToServerEvents, Player, ServerState, ServerToClientEvents, SoundEffects, Team, Vector2 } from './types';
+import { ARENA_HEIGHT, ARENA_WIDTH, PADDLE_RADIUS, PUCK_RADIUS, TICKRATE_MS } from './constants.js';
+import { startPreciseInterval } from './shared.js';
+import { ClientToServerEvents, Player, ServerState, ServerToClientEvents, SoundEffects, Team, Vector2 } from './types.js';
 import msgpackParser from 'socket.io-msgpack-parser';
 
+// SHA-256 of the dev server's self-signed cert (DER), injected at build time.
+// Browsers won't use a self-signed cert for WebTransport unless its hash is
+// pinned via serverCertificateHashes; production uses a trusted cert instead.
+// Only used for development.
+const certHash = process.env.CERT_HASH;
 const sio: Socket<ServerToClientEvents, ClientToServerEvents> = io(process.env.SOCKET_URL as string, {
   parser: msgpackParser,
+  // Upgrade to WebTransport when the browser supports it (it's only exposed in
+  // secure contexts); otherwise stick with WebSocket.
+  transports: typeof WebTransport === 'function' ? ['polling', 'websocket', 'webtransport'] : ['polling', 'websocket'],
+  transportOptions: {
+    webtransport: {
+      ...(certHash
+        ? {
+            serverCertificateHashes: [
+              { algorithm: 'sha-256', value: Uint8Array.from(atob(certHash), (c) => c.charCodeAt(0)) },
+            ],
+          }
+        : {}),
+    },
+  },
 });
+
+const transportLabel = document.getElementById('transport') as HTMLDivElement;
+const showTransport = (name: string) => (transportLabel.textContent = name);
+showTransport(`connecting to ${process.env.SOCKET_URL}…`);
+sio.on('connect_error', (err) => showTransport(`error: ${err.message}`));
+sio.on('connect', () => {
+  // A new engine is created on each (re)connect, so re-subscribe to upgrades here.
+  const engine = sio.io.engine;
+  showTransport(engine.transport.name);
+  engine.on('upgrade', (transport) => showTransport(transport.name));
+});
+sio.on('disconnect', () => showTransport('disconnected'));
 
 const canvas = document.getElementById('gameCanvas') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+
+function resizeCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(1, Math.round(rect.width * devicePixelRatio));
+  const height = Math.max(1, Math.round(rect.height * devicePixelRatio));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  ctx.setTransform(width / ARENA_WIDTH, 0, 0, height / ARENA_HEIGHT, 0, 0);
+}
+new ResizeObserver(resizeCanvas).observe(canvas);
+resizeCanvas();
 canvas.addEventListener('click', canvasClickHandler);
 canvas.addEventListener('pointermove', canvasPointerHandler);
 
@@ -22,24 +66,25 @@ let serverState: ServerState = {
 };
 
 const pointerPosition: Vector2 = { x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 };
-const selectSoundEffect = (sound: SoundEffects): string => {
+const selectSoundEffect = (sound: SoundEffects): URL => {
   switch (sound) {
     case SoundEffects.PlayerHitsPlayer:
-      return 'Boom';
+      return new URL('../assets/sounds/Boom.wav', import.meta.url);
     case SoundEffects.PlayerHitsPuck:
-      return 'Blip';
+      return new URL('../assets/sounds/Blip.wav', import.meta.url);
     case SoundEffects.PlayerHitsWall:
-      return 'Hit';
+      return new URL('../assets/sounds/Hit.wav', import.meta.url);
     case SoundEffects.PuckHitsWall:
-      return 'Clang';
+      return new URL('../assets/sounds/Clang.wav', import.meta.url);
     case SoundEffects.ScoreGoal:
-      return 'PowerUp';
+      return new URL('../assets/sounds/PowerUp.wav', import.meta.url);
     default:
       assertNever(sound);
   }
 };
 
 function main() {
+  loadSounds();
   sio.on('updateGameState', (newState: ServerState, sounds: Array<SoundEffects>) => {
     for (const sound of sounds) {
       playSound(sound);
@@ -49,14 +94,31 @@ function main() {
   startPreciseInterval(tick, TICKRATE_MS);
 }
 
+// Sounds are played with WebAudio for low latency
+const audioCtx = new AudioContext({ latencyHint: 'interactive' });
+const soundBuffers = new Map<SoundEffects, AudioBuffer>();
+
+function loadSounds() {
+  const sounds = Object.values(SoundEffects).filter((v): v is SoundEffects => typeof v === 'number');
+  for (const sound of sounds) {
+    fetch(selectSoundEffect(sound))
+      .then((res) => res.arrayBuffer())
+      .then((data) => audioCtx.decodeAudioData(data))
+      .then((buffer) => soundBuffers.set(sound, buffer))
+      .catch((err) => console.error('Failed to load sound', SoundEffects[sound], err));
+  }
+}
+
+
 function playSound(sound: SoundEffects) {
-  const soundId = selectSoundEffect(sound);
-  const audio = document.getElementById(soundId) as HTMLAudioElement;
-  if (audio === null) {
+  const buffer = soundBuffers.get(sound);
+  if (buffer === undefined || audioCtx.state !== 'running') {
     return;
   }
-  audio.currentTime = 0;
-  audio.play();
+  const source = audioCtx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioCtx.destination);
+  source.start();
 }
 
 function tick() {
@@ -135,7 +197,7 @@ function drawScore() {
 }
 
 function clearCanvas() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
 }
 
 function extractSelf(): Player | undefined {
@@ -166,9 +228,10 @@ function canvasPointerHandler(event: PointerEvent) {
 }
 
 function canvasCoordinates(event: PointerEvent): Vector2 {
+  // Convert from CSS pixels on the scaled canvas to arena coordinates
   const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+  const x = ((event.clientX - rect.left) * ARENA_WIDTH) / rect.width;
+  const y = ((event.clientY - rect.top) * ARENA_HEIGHT) / rect.height;
   return { x, y };
 }
 

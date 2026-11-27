@@ -4,15 +4,18 @@
   "version": "1.0.0",
   "scripts": {
     "build": "cross-env NODE_ENV=production parcel build assets/index.html",
-    "build-dev": "cross-env NODE_ENV=development nodemon -e ts,html,css --exec 'parcel build assets/index.html && http-server dist --port 8000'",
+    "build-dev": "cross-env NODE_ENV=development nodemon -e ts,html,css --exec 'CERT_HASH=$(openssl x509 -in cert.pem -outform der | openssl dgst -sha256 -binary | base64) parcel build assets/index.html && http-server dist --port 8000 -S -C cert.pem -K key.pem'",
     "format": "prettier --write src/*.ts",
-    "start": "cross-env NODE_ENV=development parcel assets/index.html",
+    "start": "cross-env NODE_ENV=development sh -c 'CERT_HASH=$(openssl x509 -in cert.pem -outform der | openssl dgst -sha256 -binary | base64) parcel assets/index.html'",
     "serve": "tsc && node --env-file=.env.production dist/server.js",
     "serve-dev": "nodemon -e ts --exec 'tsc && node --env-file=.env.development dist/server.js'",
     "profile-server": "tsc && node --cpu-prof --env-file=.env.development dist/server.js"
   },
   "license": "MIT",
+  "type": "module",
   "dependencies": {
+    "@fails-components/webtransport": "^1.6.12",
+    "@fails-components/webtransport-transport-http3-quiche": "^1.6.12",
     "assert-never": "^1.4.0",
     "matter-js": "^0.20.0",
     "parcel": "^2.16.4",
